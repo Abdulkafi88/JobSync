@@ -14,6 +14,45 @@ function corsHeadersFor(req: Request) {
   };
 }
 
+// Usage limits, so nobody can use up the Groq quota
+const MAX_PER_CLIENT_PER_HOUR = 10;
+const MAX_TOTAL_PER_DAY = 200;
+
+async function isWithinRateLimit(req: Request): Promise<boolean> {
+  try {
+    const url = Deno.env.get('SUPABASE_URL');
+    const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    if (!url || !key) throw new Error('Supabase service credentials missing');
+
+    const ip = req.headers.get('cf-connecting-ip')
+      ?? req.headers.get('x-forwarded-for')?.split(',')[0].trim()
+      ?? 'unknown';
+    // Store a salted hash, never the IP address itself
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${key}:${ip}`));
+    const client = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+
+    const response = await fetch(`${url}/rest/v1/rpc/check_rate_limit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'apikey': key,
+        'Authorization': `Bearer ${key}`,
+      },
+      body: JSON.stringify({
+        p_client: client,
+        p_client_hourly: MAX_PER_CLIENT_PER_HOUR,
+        p_total_daily: MAX_TOTAL_PER_DAY,
+      }),
+    });
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    return (await response.json()) === true;
+  } catch (error) {
+    // Keep the app usable if the limiter itself is down
+    console.error('Rate limit check failed, allowing request:', error instanceof Error ? error.message : error);
+    return true;
+  }
+}
+
 // Known user-facing errors that are safe to show
 const USER_FACING_ERRORS = [
   'Missing required fields',
@@ -43,6 +82,13 @@ serve(async (req) => {
     const GROQ_API_KEY = Deno.env.get('GROQ_API_KEY');
     if (!GROQ_API_KEY) {
       throw new Error('GROQ_API_KEY not configured');
+    }
+
+    if (!(await isWithinRateLimit(req))) {
+      return new Response(
+        JSON.stringify({ error: 'Usage limit reached. Please try again later.' }),
+        { status: 429, headers: { ...corsHeaders, 'Content-Type': 'application/json' } },
+      );
     }
 
     console.log('Analyzing resume with Groq AI...');
@@ -127,9 +173,9 @@ You MUST respond with ONLY a valid JSON object in this exact format, no extra te
     let analysisResults;
     try {
       analysisResults = JSON.parse(cleanedResponse);
-    } catch (parseError) {
-      console.error('JSON parse error:', parseError);
-      console.error('Response text:', cleanedResponse);
+    } catch {
+      // Don't log the details: they can quote parts of the resume
+      console.error('AI response was not valid JSON');
       throw new Error('Failed to parse AI response. Please try again.');
     }
 
@@ -146,7 +192,7 @@ You MUST respond with ONLY a valid JSON object in this exact format, no extra te
       missingKeywords: Array.isArray(analysisResults.missingKeywords) ? analysisResults.missingKeywords : []
     };
 
-    console.log('Analysis complete:', validatedResults);
+    console.log('Analysis complete');
 
     return new Response(
       JSON.stringify(validatedResults),

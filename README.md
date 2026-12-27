@@ -55,6 +55,7 @@ npm run dev
 supabase login
 supabase link --project-ref <your-project-id>
 supabase secrets set GROQ_API_KEY=<your-groq-key>
+supabase db push   # creates the usage limit table
 supabase functions deploy analyze-resume --no-verify-jwt
 ```
 

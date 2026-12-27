@@ -179,7 +179,7 @@ const Index = () => {
         </div>
 
         {/* Analyze Button */}
-        <div className="flex justify-center mb-12">
+        <div className="flex flex-col items-center gap-3 mb-12">
           <Button
             onClick={handleAnalyze}
             disabled={isAnalyzing}
@@ -198,6 +198,9 @@ const Index = () => {
               </>
             )}
           </Button>
+          <p className="text-sm text-muted-foreground text-center">
+            Your resume and job description are sent to an AI service (Groq) for analysis.
+          </p>
         </div>
 
         {/* Results */}
