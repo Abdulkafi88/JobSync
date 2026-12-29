@@ -1,17 +1,16 @@
 import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { Upload } from "lucide-react";
+import { AlertCircle, ArrowRight, CheckCircle2, Info, Lock, Upload } from "lucide-react";
 import { AnalysisData, AnalysisResults } from "@/components/AnalysisResults";
-import { HomeSections } from "@/components/HomeSections";
+import { InfoModal } from "@/components/InfoModal";
 import { Logo } from "@/components/Logo";
 import { supabase } from "@/integrations/supabase/client";
-import { LEVELS, levelOf } from "@/lib/levels";
 import { readPdf } from "@/lib/readPdf";
-import type { PagesScene, SceneView } from "@/scene/pages";
 import "./Index.css";
 
-const PRIVACY_NOTE = "Your resume and the job description are sent to an AI service (Groq) for analysis";
-const FAILED = "The check did not finish. Your texts are still here, so you can try again";
+type SyncSceneMode = "input" | "wait" | "results";
+
+const FAILED = "The check did not finish. Your texts are still here, so you can try again.";
 const MAX_JOB = 15000;
 const MAX_RESUME = 20000;
 const RESULTS_HASH = "#results";
@@ -27,10 +26,9 @@ async function requestAnalysis(jobDescription: string, resume: string): Promise<
   if (error) {
     const response = (error as { context?: Response }).context;
     if (!(response instanceof Response)) {
-      throw new Error("Could not reach JobSync. Check your connection and try again");
+      throw new Error("Could not reach JobSync. Check your connection and try again.");
     }
     const body = await response.json().catch(() => null);
-    // The server's general message says less than ours
     throw new Error(!body?.error || body.error.startsWith("Analysis failed") ? FAILED : body.error);
   }
   if (!data || typeof data.matchScore !== "number") throw new Error(FAILED);
@@ -50,88 +48,38 @@ const Index = () => {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [problem, setProblem] = useState("");
   const [wrongField, setWrongField] = useState<"job" | "resume" | null>(null);
-  const [attempt, setAttempt] = useState(0);
   const [fileNote, setFileNote] = useState("");
   const [shownScore, setShownScore] = useState(0);
-  const [scene, setScene] = useState<PagesScene | null>(null);
-  const [is3d, setIs3d] = useState(false);
+  const [infoOpen, setInfoOpen] = useState(false);
 
-  const stageRef = useRef<HTMLDivElement>(null);
-  const levelsRef = useRef<HTMLDivElement>(null);
-  const headlineRef = useRef<HTMLHeadingElement>(null);
-  const subRef = useRef<HTMLParagraphElement>(null);
   const jobRef = useRef<HTMLTextAreaElement>(null);
   const resumeRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // The results have their own address, so the browser's back button returns to the form
   const { hash } = useLocation();
   const navigate = useNavigate();
-  const view: SceneView = isAnalyzing ? "wait" : hash === RESULTS_HASH && results ? "results" : "input";
+  const view: SyncSceneMode = isAnalyzing ? "wait" : hash === RESULTS_HASH && results ? "results" : "input";
 
-  // The 3D scene loads after the page, so the form is usable straight away
-  useEffect(() => {
-    let current: PagesScene | null = null;
-    let closed = false;
-    const show = (made: { scene: PagesScene; is3d: boolean }) => {
-      if (closed) return made.scene.dispose();
-      current?.dispose();
-      current = made.scene;
-      setScene(made.scene);
-      setIs3d(made.is3d);
-    };
-
-    import("@/scene/pages")
-      .then(async ({ createScene, createStill }) => {
-        const stage = stageRef.current;
-        const levels = levelsRef.current;
-        if (closed || !stage || !levels || !headlineRef.current || !subRef.current) return;
-        show(
-          await createScene({
-            stage,
-            levels,
-            headline: headlineRef.current,
-            sub: subRef.current,
-            onLost: () => show(createStill(stage, levels)),
-          }),
-        );
-      })
-      .catch((error) => console.warn("Background scene did not load:", error));
-
-    return () => {
-      closed = true;
-      current?.dispose();
-    };
-  }, []);
-
-  useEffect(() => {
-    scene?.mode(view, reducedMotion());
-    if (view !== "results") scene?.lit(100);
-  }, [scene, view]);
-
-  // Count up to the score while the sheets light up
   useEffect(() => {
     if (view !== "results" || !results) return;
     const end = results.matchScore;
-    const show = (value: number) => {
-      setShownScore(Math.round(value));
-      scene?.lit(value);
-    };
-    if (reducedMotion()) return show(end);
+    if (reducedMotion()) {
+      setShownScore(end);
+      return;
+    }
 
     let frame = 0;
     const start = performance.now();
     const step = (now: number) => {
-      const progress = Math.min(1, Math.max(0, (now - start) / 1300));
-      show(end * (1 - Math.pow(1 - progress, 3)));
+      const progress = Math.min(1, Math.max(0, (now - start) / 850));
+      setShownScore(Math.round(end * (1 - Math.pow(1 - progress, 3))));
       if (progress < 1) frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
     return () => cancelAnimationFrame(frame);
-  }, [scene, view, results]);
+  }, [view, results]);
 
-  // Each view starts at the top, with keyboard and screen reader focus in the right place
-  const previousView = useRef<SceneView>(view);
+  const previousView = useRef<SyncSceneMode>(view);
   useEffect(() => {
     if (previousView.current === view) return;
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -140,11 +88,6 @@ const Index = () => {
     previousView.current = view;
   }, [view]);
 
-  // On phones the message can be off the screen
-  useEffect(() => {
-    if (view === "input" && problem) document.querySelector(".foot .err")?.scrollIntoView({ block: "nearest" });
-  }, [view, problem, attempt]);
-
   const clearProblem = () => {
     setProblem("");
     setWrongField(null);
@@ -152,57 +95,53 @@ const Index = () => {
 
   const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    event.target.value = ""; // lets the same file be chosen again
+    event.target.value = "";
     if (!file) return;
-    if (file.type !== "application/pdf") return setFileNote("Choose a PDF file");
+    if (file.type !== "application/pdf") return setFileNote("Choose a PDF file.");
 
-    setFileNote(`Reading ${file.name}`);
+    setFileNote(`Reading ${file.name}...`);
     try {
       const text = await readPdf(file);
-      if (!text) return setFileNote("No text found in this PDF. It may be a scan, so paste the text instead");
+      if (!text) return setFileNote("No text found in this PDF. Paste the text instead.");
       setResume(text);
       clearProblem();
-      setFileNote(`${file.name} added`);
+      setFileNote(`${file.name} loaded.`);
     } catch (error) {
       console.error("Error processing PDF:", error);
-      setFileNote("This PDF could not be read. Paste the text instead");
+      setFileNote("This PDF could not be read. Paste the text instead.");
     }
   };
 
   const handleAnalyze = async (event: FormEvent) => {
     event.preventDefault();
     if (isAnalyzing) return;
-    setAttempt((count) => count + 1);
 
     if (!jobDescription.trim() || !resume.trim()) {
-      setProblem("Add both the job description and your resume");
+      setProblem("Add both the job description and your resume.");
       const field = jobDescription.trim() ? "resume" : "job";
       setWrongField(field);
       (field === "job" ? jobRef : resumeRef).current?.focus();
       return;
     }
     if (jobDescription.length > MAX_JOB) {
-      setProblem(`The job description is over ${MAX_JOB.toLocaleString("en-US")} characters. Shorten it and try again`);
+      setProblem(`Job description exceeds ${MAX_JOB.toLocaleString("en-US")} characters.`);
       setWrongField("job");
       jobRef.current?.focus();
       return;
     }
     if (resume.length > MAX_RESUME) {
-      setProblem(`Your resume is over ${MAX_RESUME.toLocaleString("en-US")} characters. Shorten it and try again`);
+      setProblem(`Resume exceeds ${MAX_RESUME.toLocaleString("en-US")} characters.`);
       setWrongField("resume");
       resumeRef.current?.focus();
       return;
     }
 
     clearProblem();
-    scene?.resume(resume);
     setIsAnalyzing(true);
     try {
-      // Give the sheets time to gather, even when the answer comes back at once
-      const [data] = await Promise.all([requestAnalysis(jobDescription, resume), pause(reducedMotion() ? 0 : 1600)]);
+      const [data] = await Promise.all([requestAnalysis(jobDescription, resume), pause(reducedMotion() ? 0 : 900)]);
       setShownScore(0);
       setResults(data);
-      // Back should return to the form, not to a section opened from the menu
       if (hash) navigate("/", { replace: true });
       navigate({ hash: RESULTS_HASH });
     } catch (error) {
@@ -215,120 +154,169 @@ const Index = () => {
 
   const handleEdit = useCallback(() => navigate("/"), [navigate]);
 
-  const handleStart = () => {
-    document.querySelector(".tool")?.scrollIntoView({ block: "start" });
-    jobRef.current?.focus({ preventScroll: true });
-  };
-
   return (
-    <div className={is3d ? "jobsync gl" : "jobsync"} data-view={view}>
-      <div className="stage" ref={stageRef} aria-hidden="true" />
-      <div className="levels on-results" ref={levelsRef} aria-hidden="true">
-        {LEVELS.map(({ name }, level) => (
-          <span key={name} className={level === levelOf(shownScore) ? "now" : undefined}>
-            {name}
-          </span>
-        ))}
-      </div>
-
-      <header>
-        <Logo />
-        <nav className="on-input" aria-label="On this page">
-          <a href="#sample">Try a sample</a>
-          <a href="#scoring">How scoring works</a>
-          <a href="#privacy">Privacy</a>
-        </nav>
-        <button className="btn btn-white on-results" type="button" onClick={handleEdit}>
-          Edit texts
-        </button>
+    <div className="jobsync-app" data-view={view} id="top">
+      <header className="app-header">
+        <div className="app-wrap header-row">
+          <Logo />
+          <div className="header-actions">
+            <button type="button" className="btn-ghost-nav" onClick={() => setInfoOpen(true)}>
+              <Info size={14} aria-hidden="true" />
+              How it works
+            </button>
+            {view === "results" && (
+              <button type="button" className="btn-nav-light" onClick={handleEdit}>
+                Edit texts
+              </button>
+            )}
+          </div>
+        </div>
       </header>
 
-      <main>
-        <div className="on-input enter">
-          <div className="wrap hero">
-          <div className="pitch">
-            <h1 ref={headlineRef}>
-              Get out <br />
-              of the <br />
-              pile
-            </h1>
-            <p ref={subRef}>
-              See how well your resume fits one job, and which keywords it is missing
-            </p>
-          </div>
+      <main className="app-main">
+        {view === "input" && (
+          <div className="app-wrap hero-split">
+            <section className="hero-left">
+              <h1>
+                Match your resume <span>in seconds.</span>
+              </h1>
+              <p className="hero-lead">
+                Paste a job posting and your resume to see your weighted score, missing keywords,
+                and honest edits before you apply.
+              </p>
+              <div className="hero-meta">
+                <span>No account needed</span>
+                <span className="dot" aria-hidden="true" />
+                <span>PDF or plain text</span>
+                <span className="dot" aria-hidden="true" />
+                <span>3 / 2 / 1 weighted score</span>
+              </div>
+            </section>
 
-          <form className="tool light" onSubmit={handleAnalyze} noValidate>
-            <div className="fields">
-              <div className="field">
-                <div className="field-head">
+            <form className="glass-workbench" onSubmit={handleAnalyze} noValidate>
+              <div className="wb-field">
+                <div className="wb-bar">
                   <label htmlFor="job">Job description</label>
+                  <span className={`wb-count${jobDescription.length > MAX_JOB ? " is-over" : ""}`}>
+                    {jobDescription.length.toLocaleString("en-US")} / {MAX_JOB.toLocaleString("en-US")}
+                  </span>
                 </div>
                 <textarea
                   id="job"
                   ref={jobRef}
                   value={jobDescription}
-                  onChange={(event) => {
-                    setJobDescription(event.target.value);
+                  onChange={(e) => {
+                    setJobDescription(e.target.value);
                     clearProblem();
                   }}
                   aria-invalid={wrongField === "job"}
                   aria-describedby={wrongField === "job" ? "form-note" : undefined}
-                  placeholder="Paste the job description"
+                  placeholder="Paste the job posting here..."
                 />
               </div>
-              <div className="field">
-                <div className="field-head">
+
+              <div className="wb-field">
+                <div className="wb-bar">
                   <label htmlFor="resume">Your resume</label>
-                  <button className="btn btn-quiet" type="button" onClick={() => fileRef.current?.click()}>
-                    <Upload size={18} strokeWidth={1.5} aria-hidden="true" />
-                    Upload PDF
-                  </button>
-                  <input
-                    id="resume-upload"
-                    ref={fileRef}
-                    type="file"
-                    accept=".pdf,application/pdf"
-                    onChange={handleFile}
-                    aria-label="Upload resume as PDF"
-                    hidden
-                  />
+                  <div className="wb-bar-right">
+                    <span className={`wb-count${resume.length > MAX_RESUME ? " is-over" : ""}`}>
+                      {resume.length.toLocaleString("en-US")} / {MAX_RESUME.toLocaleString("en-US")}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-upload"
+                      onClick={() => fileRef.current?.click()}
+                    >
+                      <Upload size={12} strokeWidth={2.2} aria-hidden="true" />
+                      Upload PDF
+                    </button>
+                    <input
+                      id="resume-upload"
+                      ref={fileRef}
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      onChange={handleFile}
+                      aria-label="Upload resume as PDF"
+                      hidden
+                    />
+                  </div>
                 </div>
                 <textarea
                   id="resume"
                   ref={resumeRef}
                   value={resume}
-                  onChange={(event) => {
-                    setResume(event.target.value);
+                  onChange={(e) => {
+                    setResume(e.target.value);
                     clearProblem();
                   }}
                   aria-invalid={wrongField === "resume"}
                   aria-describedby={wrongField === "resume" ? "form-note" : undefined}
-                  placeholder="Paste your resume or list your skills"
+                  placeholder="Paste your resume text or upload a selectable PDF..."
                 />
-                <p className="file" role="status" hidden={!fileNote}>
-                  {fileNote}
-                </p>
+                {fileNote && (
+                  <p className="wb-file" role="status">
+                    <CheckCircle2 size={13} aria-hidden="true" />
+                    <span>{fileNote}</span>
+                  </p>
+                )}
               </div>
-            </div>
-            <div className="foot">
-              <p id="form-note" className={problem ? "err" : undefined} role={problem ? "alert" : undefined}>
-                {problem || PRIVACY_NOTE}
-              </p>
-              <button className="btn btn-main" type="submit">
+
+              <button type="submit" className="btn-analyze">
                 Check my resume
+                <ArrowRight size={16} strokeWidth={2.2} aria-hidden="true" />
               </button>
-            </div>
-          </form>
+
+              <p
+                id="form-note"
+                className={`wb-note${problem ? " is-error" : ""}`}
+                role={problem ? "alert" : undefined}
+              >
+                {problem ? (
+                  <>
+                    <AlertCircle size={13} aria-hidden="true" />
+                    <span>{problem}</span>
+                  </>
+                ) : (
+                  <>
+                    <Lock size={12} aria-hidden="true" />
+                    <span>
+                      Sent to Groq for analysis · Not saved.{" "}
+                      <button type="button" className="inline-link" onClick={() => setInfoOpen(true)}>
+                        Details
+                      </button>
+                    </span>
+                  </>
+                )}
+              </p>
+            </form>
           </div>
-          <HomeSections onStart={handleStart} />
-        </div>
+        )}
 
-        <div className="score on-wait" role="status">
-          {isAnalyzing && <p className="wait">Comparing your resume with the job</p>}
-        </div>
+        {view === "wait" && (
+          <div className="center-stage" role="status">
+            <div className="wait-glass">
+              <div className="spin" aria-hidden="true" />
+              <h2>Comparing your resume with the job</h2>
+              <p>Matching stated requirements and weighting your score…</p>
+            </div>
+          </div>
+        )}
 
-        {results && <AnalysisResults data={results} shownScore={shownScore} onEdit={handleEdit} />}
+        {view === "results" && results && (
+          <AnalysisResults data={results} shownScore={shownScore} onEdit={handleEdit} />
+        )}
       </main>
+
+      <footer className="app-footer">
+        <div className="app-wrap footer-row">
+          <span>JobSync — Resume Match Analyzer</span>
+          <button type="button" className="inline-link" onClick={() => setInfoOpen(true)}>
+            Scoring, Privacy &amp; Limits
+          </button>
+        </div>
+      </footer>
+
+      <InfoModal open={infoOpen} onClose={() => setInfoOpen(false)} />
     </div>
   );
 };

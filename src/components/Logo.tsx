@@ -1,9 +1,9 @@
 export const Logo = () => (
-  <div className="logo">
-    <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
-      <path fill="#8fe6c1" d="M9 2h12v16H9z" />
-      <path fill="#ff7f5c" d="M3 6h12v16H3z" />
+  <a href="#top" className="logo" aria-label="JobSync home">
+    <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+      <rect x="6" y="2" width="10" height="12" rx="1.5" stroke="currentColor" strokeWidth="1.5" strokeOpacity="0.4" />
+      <rect x="2" y="4" width="10" height="12" rx="1.5" fill="currentColor" />
     </svg>
-    JobSync
-  </div>
+    <span>JobSync</span>
+  </a>
 );
